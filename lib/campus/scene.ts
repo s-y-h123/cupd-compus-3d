@@ -33,6 +33,7 @@ import {
   ResourceQueue,
 } from './streaming';
 import type { StreamAsset as Asset } from './streaming';
+import type { RoboDogLoadOptions } from './robo-dog-load';
 import {
   asset,
   modelUrl,
@@ -2672,9 +2673,9 @@ export function createScene(
       procedural?.setPedestrianRoutesVisible(visible);
       dirty = true;
     },
-    loadRoboDog: async (modelUrl: string, onProgress?: (fraction: number | null) => void) => {
+    loadRoboDog: async (modelUrl: string, options?: RoboDogLoadOptions) => {
       if (!procedural) throw new Error('校园尚未加载完成');
-      await procedural.loadRoboDog(modelUrl, loader, onProgress);
+      await procedural.loadRoboDog(modelUrl, loader, options);
       dirty = true;
     },
     getRoboDogPreview: () => procedural?.roboDog.children[0]?.clone(true) ?? null,

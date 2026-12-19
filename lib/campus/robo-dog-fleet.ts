@@ -3,6 +3,7 @@ import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { createRoboDogBeacon, createRoboDogPaint } from './robo-dog-appearance';
+import { createRoboDogGaitRig } from './robo-dog-gait';
 import { clonePatrolRoute, findPatrolDetour, refreshPatrolRouteLength, type PatrolRoute, type PatrolSnapshot, type PatrolStatus } from './robo-dog-patrol';
 
 /** 巡检轨迹只在实际走过的路面盖章；InstancedMesh 避免逐点创建网格。 */
@@ -76,25 +77,6 @@ type FleetDog = {
   materials: Set<THREE.Material>;
 };
 
-function cloneGait(visual: THREE.Object3D) {
-  const hips = [0, 1, 2, 3].map(i => visual.getObjectByName(`roboDogHip${i}`));
-  const knees = [0, 1, 2, 3].map(i => visual.getObjectByName(`roboDogKnee${i}`));
-  const idleHeight = visual.position.y;
-  let phase = 0, blend = 0;
-  return (dt: number, motion: 'idle' | 'walking' | 'turning') => {
-    if (hips.some(item => !item) || knees.some(item => !item)) return;
-    const target = motion === 'walking' ? 1 : motion === 'turning' ? .55 : 0;
-    blend += (target - blend) * Math.min(1, dt * 7);
-    if (motion !== 'idle') phase += dt * (motion === 'turning' ? 5 : 8);
-    for (let i = 0; i < 4; i++) {
-      const wave = Math.sin(phase + (i === 0 || i === 3 ? 0 : Math.PI));
-      hips[i]!.rotation.x = wave * .27 * blend;
-      knees[i]!.rotation.x = Math.max(0, -wave) * .34 * blend;
-    }
-    visual.position.y = idleHeight + Math.abs(Math.sin(phase * 2)) * .012 * blend;
-  };
-}
-
 export function createRoboDogFleet({ baseGroup, roadGroup, routes, primary, speed, collides, nearRoad, peopleNear }: {
   baseGroup: THREE.Group;
   roadGroup: THREE.Group;
@@ -160,7 +142,7 @@ export function createRoboDogFleet({ baseGroup, roadGroup, routes, primary, spee
       baseGroup.add(root);
       const beacon = createRoboDogBeacon(root, color);
       const trail = createRoboDogTrail(roadGroup, color);
-      dogs.set(id, { id, root, route: null, status: 'idle', leg: 0, point: 1, distance: 0, stopTime: 0, detours: 0, trail, beacon, gait: cloneGait(visual), materials });
+      dogs.set(id, { id, root, route: null, status: 'idle', leg: 0, point: 1, distance: 0, stopTime: 0, detours: 0, trail, beacon, gait: createRoboDogGaitRig(visual).update, materials });
       return id;
     },
     remove(id: number) {

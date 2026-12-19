@@ -93,6 +93,12 @@ import { decodeShare, encodeShare, cameraBearing } from '@/lib/campus/share';
 import { fetchJson } from '@/lib/campus/streaming';
 import { asset, prefetchBase } from '@/lib/campus/boot';
 import { CUPB_CONFIG } from '@/lib/campus/cupb-config';
+import {
+  canPrefetchRoboDog,
+  readRoboDogNetworkProfile,
+  scheduleRoboDogPrefetch,
+  type RoboDogLoadStatus,
+} from '@/lib/campus/robo-dog-load';
 import { createCameraStore, type CameraStore } from '@/lib/campus/camera-store';
 import { CampusMinimap } from '@/components/campus-minimap';
 import { CampusViewControls } from '@/components/campus-view-controls';
@@ -212,9 +218,13 @@ function CampusMap() {
   const [pedestrianCount, setPedestrianCount] = useState(96);
   const [pedestrianSpeed, setPedestrianSpeed] = useState(1);
   const [pedestrianRoutesVisible, setPedestrianRoutesVisible] = useState(false);
-  const [dogStatus, setDogStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [dogStatus, setDogStatus] = useState<RoboDogLoadStatus>('idle');
   const [dogProgress, setDogProgress] = useState<number | null>(null);
   const dogLoadId = useRef(0);
+  const dogRequested = useRef(false);
+  const dogIntent = useRef(false);
+  const dogAbort = useRef<AbortController | null>(null);
+  const dogPrefetchCancel = useRef<(() => void) | null>(null);
   const [dogSpeed, setDogSpeed] = useState(1.2);
   const [dogColor, setDogColor] = useState('#c5283e');
   const [dogFirstPerson, setDogFirstPerson] = useState(false);
@@ -226,23 +236,58 @@ function CampusMap() {
     },
     additional: controller.current?.getAdditionalDogPatrolStates() ?? [],
   }), []);
+  const cancelDogPrefetch = useCallback(() => {
+    dogPrefetchCancel.current?.();
+    dogPrefetchCancel.current = null;
+  }, []);
   const loadDog = useCallback((c: SceneController) => {
+    if (dogRequested.current) return;
+    cancelDogPrefetch();
+    dogRequested.current = true;
     const id = ++dogLoadId.current;
+    const abort = new AbortController();
+    dogAbort.current = abort;
     setDogStatus('loading');
     setDogProgress(null);
-    void c.loadRoboDog(asset(CUPB_CONFIG.roboDog.url), fraction => {
-      if (dogLoadId.current === id) setDogProgress(fraction);
+    void c.loadRoboDog(asset(CUPB_CONFIG.roboDog.url), {
+      signal: abort.signal,
+      onProgress: fraction => {
+        if (dogLoadId.current === id) setDogProgress(fraction);
+      },
+      onPhase: phase => {
+        if (dogLoadId.current === id && phase === 'preparing') setDogStatus('preparing');
+      },
     }).then(() => {
       if (dogLoadId.current !== id) return;
       c.setRoboDogPose(CUPB_CONFIG.roboDog.start);
       setDogStatus('ready');
     }).catch(error => {
-      if (dogLoadId.current !== id) return;
+      if (dogLoadId.current !== id || abort.signal.aborted) return;
       console.error('机器狗模型加载失败', error);
+      dogRequested.current = false;
       setDogStatus('error');
+    }).finally(() => {
+      if (dogLoadId.current === id) dogAbort.current = null;
     });
-  }, []);
-  const cancelDogLoad = useCallback(() => { dogLoadId.current++; }, []);
+  }, [cancelDogPrefetch]);
+  const cancelDogLoad = useCallback(() => {
+    cancelDogPrefetch();
+    dogLoadId.current++;
+    dogAbort.current?.abort();
+    dogAbort.current = null;
+    dogRequested.current = false;
+    dogIntent.current = false;
+  }, [cancelDogPrefetch]);
+  const cancelDogLoading = useCallback(() => {
+    cancelDogLoad();
+    setDogStatus('idle');
+    setDogProgress(null);
+  }, [cancelDogLoad]);
+  const requestDogLoad = useCallback(() => {
+    dogIntent.current = true;
+    cancelDogPrefetch();
+    if (controller.current) loadDog(controller.current);
+  }, [cancelDogPrefetch, loadDog]);
   const getDogPreview = useCallback(() => controller.current?.getRoboDogPreview() ?? null, []);
   useEffect(() => {
     if (dogStatus !== 'ready') return;
@@ -331,7 +376,16 @@ function CampusMap() {
               onReady: () => {
                 if (!active) return;
                 setReady(true);
-                loadDog(c);
+                if (dogIntent.current) {
+                  loadDog(c);
+                  return;
+                }
+                if (!canPrefetchRoboDog(readRoboDogNetworkProfile())) return;
+                setDogStatus('scheduled');
+                dogPrefetchCancel.current = scheduleRoboDogPrefetch(() => {
+                  dogPrefetchCancel.current = null;
+                  if (controller.current === c) loadDog(c);
+                });
               },
               onSelect: (id, origin = 'manual') => {
                 if (active) {
@@ -804,7 +858,7 @@ function CampusMap() {
       <div className="scene-host" ref={host} />
       <CampusModelPreview locale={locale} count={pedestrianCount} speed={pedestrianSpeed}
         dogStatus={dogStatus} dogProgress={dogProgress} getDogPreview={getDogPreview}
-        onRetryDog={() => { if (controller.current) loadDog(controller.current); }}
+        onDogIntent={requestDogLoad} onRetryDog={requestDogLoad} onCancelDog={cancelDogLoading}
         dogSpeed={dogSpeed} dogColor={dogColor} dogFirstPerson={dogFirstPerson}
         getPatrolSnapshots={getPatrolSnapshots} patrolRoutes={CUPB_CONFIG.patrolRoutes}
         onAddDog={() => {

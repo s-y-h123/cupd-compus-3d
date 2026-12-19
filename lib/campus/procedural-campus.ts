@@ -9,6 +9,7 @@ import { buildPatrolRoute, clonePatrolRoute, findPatrolDetour, planDistinctPatro
 import { createRoboDogGait, type DogGait } from './robo-dog-gait';
 import { createRoboDogBeacon, createRoboDogPaint } from './robo-dog-appearance';
 import { createRoboDogFleet, createRoboDogTrail } from './robo-dog-fleet';
+import type { RoboDogLoadOptions } from './robo-dog-load';
 
 export interface RoboDogState {
   position: THREE.Vector3;
@@ -824,13 +825,39 @@ export function createProceduralCampus(buildings: Building[], landmarks: Landmar
         rainGeometry.attributes.position.needsUpdate = true;
       }
     },
-    async loadRoboDog(modelUrl: string, modelLoader?: GLTFLoader, onProgress?: (fraction: number | null) => void) {
+    async loadRoboDog(modelUrl: string, modelLoader?: GLTFLoader, options: RoboDogLoadOptions = {}) {
       if (!modelUrl) throw new Error('机器狗模型 URL 不能为空');
-      const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
-      const gltf = await (modelLoader ?? new GLTFLoader()).loadAsync(modelUrl, event => {
-        onProgress?.(event.total > 0 ? Math.min(1, event.loaded / event.total) : null);
-      });
+      const { signal, onProgress, onPhase } = options;
+      const abortError = () => new DOMException('机器狗模型加载已取消', 'AbortError');
+      if (signal?.aborted) throw abortError();
+      onPhase?.('downloading');
+      const response = await fetch(modelUrl, { signal });
+      if (!response.ok) throw new Error(`机器狗模型加载失败: ${response.status}`);
+      const declaredLength = Number(response.headers.get('content-length')) || 0;
+      let buffer: ArrayBuffer;
+      if (response.body) {
+        const reader = response.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let loaded = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          chunks.push(value);
+          loaded += value.byteLength;
+          onProgress?.(declaredLength > 0 ? Math.min(.99, loaded / declaredLength) : null);
+        }
+        buffer = new ArrayBuffer(loaded);
+        const merged = new Uint8Array(buffer);
+        let offset = 0;
+        for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
+      } else buffer = await response.arrayBuffer();
+      if (signal?.aborted) throw abortError();
       onProgress?.(1);
+      onPhase?.('preparing');
+      const loader = modelLoader ?? new (await import('three/addons/loaders/GLTFLoader.js')).GLTFLoader();
+      const gltf = await loader.parseAsync(buffer, modelUrl);
+      if (signal?.aborted) throw abortError();
       const visual = gltf.scene;
       // 原始 Rhino/FBX 资产以 Z 为竖直轴，转换后的 glTF 仍保留此轴向。
       visual.rotation.x = -Math.PI / 2;

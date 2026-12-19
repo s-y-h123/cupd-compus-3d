@@ -1,0 +1,27 @@
+{
+  "source": "assets/robot-dog-source.glb",
+  "output": "public/models/cupb/robot-dog.glb",
+  "sourceBytes": 13258840,
+  "outputBytes": 717284,
+  "reduction": 0.9459,
+  "before": {
+    "triangles": 2873542,
+    "vertices": 2281791,
+    "primitives": 206,
+    "meshes": 206,
+    "materials": 15
+  },
+  "after": {
+    "triangles": 133871,
+    "vertices": 174578,
+    "primitives": 206,
+    "meshes": 206,
+    "materials": 15
+  },
+  "settings": {
+    "simplificationRatio": 0.03,
+    "simplificationError": 0.02,
+    "draco": true
+  },
+  "sha256": "95cee91fa5dd97961ad110403daebeee6a9d801bbc410ad018eaf029f87df6d2"
+}

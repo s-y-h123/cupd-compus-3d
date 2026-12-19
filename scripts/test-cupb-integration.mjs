@@ -26,14 +26,19 @@ const gltf = manifest.base.url.endsWith('.glb')
 const dogModel = await readFile(path.join(root, 'public', CUPB_CONFIG.roboDog.url));
 assert.equal(dogModel.readUInt32LE(0), 0x46546c67, '机器狗 GLB 无效');
 const dogGltf = JSON.parse(dogModel.subarray(20, 20 + dogModel.readUInt32LE(12)).toString());
-// 当前无骨骼动画资产的四腿网格必须保持独立，程序化髋/膝转轴才能正常工作。
+// 当前无骨骼动画资产的四组腿部件必须保持独立，并以稳定名称供程序化髋/膝转轴绑定。
 if (!dogGltf.animations?.length) {
-  for (const nodeIndex of [12, 17, 22, 27]) {
-    const group = dogGltf.nodes[nodeIndex];
-    assert.equal(group?.children?.length, 4, `机器狗腿组 ${nodeIndex} 结构发生变化`);
-    assert.ok(Math.abs(group.scale[0] - .1) < .001, `机器狗腿组 ${nodeIndex} 缩放发生变化`);
+  for (const name of ['roboDogLegShellParts', 'roboDogLegThighParts', 'roboDogLegShinParts', 'roboDogLegFootParts']) {
+    const group = dogGltf.nodes.find(node => node.name === name);
+    assert.equal(group?.children?.length, 4, `机器狗腿组 ${name} 结构发生变化`);
+    assert.ok(Math.abs(group.scale[0] - .1) < .001, `机器狗腿组 ${name} 缩放发生变化`);
   }
 }
+// 首屏使用的轻量模型须保持减面与 Draco 压缩后的预算，避免误提交原始高模。
+const dogTriangles = dogGltf.meshes.flatMap(mesh => mesh.primitives).reduce((sum, primitive) =>
+  sum + dogGltf.accessors[primitive.indices].count / 3, 0);
+assert.ok(dogTriangles <= 150000, `机器狗模型三角面过高：${dogTriangles}`);
+assert.ok(dogModel.length <= 2 * 1024 * 1024, `机器狗模型体积过大：${dogModel.length}`);
 const primitives = gltf.meshes.flatMap((mesh) => mesh.primitives);
 assert.ok(primitives.some((primitive) => primitive.attributes.COLOR_0 !== undefined)
   || [...(gltf.nodes ?? []), ...gltf.meshes].some((item) =>

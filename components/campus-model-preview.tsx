@@ -6,6 +6,8 @@ import * as THREE from 'three';
 import { createWalkingPerson, setWalkingPose } from '@/lib/campus/pedestrian-model';
 import type { Locale } from '@/lib/campus/i18n';
 import { createRoboDogPaint } from '@/lib/campus/robo-dog-appearance';
+import { createRoboDogGaitRig } from '@/lib/campus/robo-dog-gait';
+import type { RoboDogLoadStatus } from '@/lib/campus/robo-dog-load';
 import type { PatrolRouteDefinition, PatrolSnapshot } from '@/lib/campus/robo-dog-patrol';
 
 type ModelTab = 'person' | 'dog';
@@ -16,12 +18,12 @@ const samePatrol = (a: PatrolSnapshot, b: PatrolSnapshot) =>
   a.checkpointIndex === b.checkpointIndex && a.checkpointCount === b.checkpointCount &&
   a.distance === b.distance && a.total === b.total && a.detours === b.detours;
 
-export function CampusModelPreview({ locale, count, speed, showRoutes, dogStatus, dogProgress, getDogPreview, getPatrolSnapshots, dogSpeed, dogColor, dogFirstPerson, patrolRoutes, onCountChange, onSpeedChange, onRoutesChange, onFocusDog, onDogFirstPersonChange, onDogSpeedChange, onDogColorChange, onStartPatrol, onPausePatrol, onResumePatrol, onStopPatrol, onRetryDog, onAddDog, onRemoveDog, onStartAdditionalDog, onStopAdditionalDog, onCoordinateFleet }: {
+export function CampusModelPreview({ locale, count, speed, showRoutes, dogStatus, dogProgress, getDogPreview, getPatrolSnapshots, dogSpeed, dogColor, dogFirstPerson, patrolRoutes, onCountChange, onSpeedChange, onRoutesChange, onFocusDog, onDogFirstPersonChange, onDogSpeedChange, onDogColorChange, onStartPatrol, onPausePatrol, onResumePatrol, onStopPatrol, onDogIntent, onRetryDog, onCancelDog, onAddDog, onRemoveDog, onStartAdditionalDog, onStopAdditionalDog, onCoordinateFleet }: {
   locale: Locale;
   count: number;
   speed: number;
   showRoutes: boolean;
-  dogStatus: 'loading' | 'ready' | 'error';
+  dogStatus: RoboDogLoadStatus;
   dogProgress: number | null;
   getDogPreview: () => THREE.Object3D | null;
   getPatrolSnapshots: () => { primary: PatrolSnapshot; additional: (PatrolSnapshot & { id: number })[] };
@@ -40,7 +42,9 @@ export function CampusModelPreview({ locale, count, speed, showRoutes, dogStatus
   onPausePatrol: () => void;
   onResumePatrol: () => void;
   onStopPatrol: () => void;
+  onDogIntent: () => void;
   onRetryDog: () => void;
+  onCancelDog: () => void;
   onAddDog: () => number | null;
   onRemoveDog: (id: number) => void;
   onStartAdditionalDog: (id: number, routeId: string) => void;
@@ -60,6 +64,9 @@ export function CampusModelPreview({ locale, count, speed, showRoutes, dogStatus
   const dogColorRef = useRef(dogColor);
   const paintRef = useRef<((hex: string) => void) | null>(null);
   useEffect(() => { dogColorRef.current = dogColor; paintRef.current?.(dogColor); }, [dogColor]);
+  useEffect(() => {
+    if (tab === 'dog') onDogIntent();
+  }, [tab, onDogIntent]);
   const en = locale === 'en';
   const assignedDogs = [{ id: 1, ...dogPatrol }, ...additionalDogs].filter(dog => dog.routeId);
   const fleetDistance = assignedDogs.reduce((sum, dog) => sum + dog.distance, 0);
@@ -199,23 +206,7 @@ export function CampusModelPreview({ locale, count, speed, showRoutes, dogStatus
             ? object.material.map(material => material.clone())
             : object.material.clone();
       });
-      const hips = [0, 1, 2, 3].map(i => visual?.getObjectByName(`roboDogHip${i}`));
-      const knees = [0, 1, 2, 3].map(i => visual?.getObjectByName(`roboDogKnee${i}`));
-      if (hips.every(Boolean) && knees.every(Boolean)) {
-        let phase = 0, blend = 0;
-        const idleHeight = visual.position.y;
-        updateGait = (dt, motion) => {
-          const target = motion === 'walking' ? 1 : motion === 'turning' ? .55 : 0;
-          blend += (target - blend) * Math.min(1, dt * 7);
-          if (motion !== 'idle') phase += dt * (motion === 'turning' ? 5 : 8);
-          for (let i = 0; i < 4; i++) {
-            const wave = Math.sin(phase + (i === 0 || i === 3 ? 0 : Math.PI));
-            hips[i]!.rotation.x = wave * .27 * blend;
-            knees[i]!.rotation.x = Math.max(0, -wave) * .34 * blend;
-          }
-          visual!.position.y = idleHeight + Math.abs(Math.sin(phase * 2)) * .012 * blend;
-        };
-      }
+      updateGait = createRoboDogGaitRig(visual).update;
       paintRef.current = createRoboDogPaint(visual);
       paintRef.current(dogColorRef.current);
       model = new THREE.Group();
@@ -275,7 +266,7 @@ export function CampusModelPreview({ locale, count, speed, showRoutes, dogStatus
           <PersonStanding size={19} aria-hidden="true" />
         </button>
         <button type="button" className={tab === 'dog' ? 'active' : ''}
-          aria-label={en ? 'Open robot dog 1 model slot' : '打开机器狗1模型接口'}
+          aria-label={en ? 'Open robot dog panel' : '打开机器狗面板'}
           aria-expanded={tab === 'dog'} onClick={() => setTab(tab === 'dog' ? null : 'dog')}>
           <Dog size={19} aria-hidden="true" />
         </button>
@@ -283,7 +274,7 @@ export function CampusModelPreview({ locale, count, speed, showRoutes, dogStatus
       {tab && (
         <section className={`model-preview-panel${tab === 'dog' ? ' dog-preview-panel' : ''}`} aria-label={en ? 'Model preview' : '模型预览'}>
           <div className="model-preview-head">
-            <strong>{tab === 'person' ? (en ? 'Walking person' : '行人模型') : (en ? 'Robot dog 1' : '机器狗1')}</strong>
+            <strong>{tab === 'person' ? (en ? 'Walking person' : '行人模型') : (en ? 'Robot dog' : '机器狗')}</strong>
             <button type="button" onClick={() => setTab(null)} aria-label={en ? 'Close model preview' : '关闭模型预览'}>
               <X size={16} aria-hidden="true" />
             </button>
@@ -307,13 +298,19 @@ export function CampusModelPreview({ locale, count, speed, showRoutes, dogStatus
           </> :
             dogStatus === 'error' ? <div className="model-preview-empty">
               <Dog size={26} aria-hidden="true" />
-              <span>{en ? 'Model failed to load' : '模型加载失败'}</span>
+              <span>{en ? 'Robot dog failed to load' : '机器狗模型加载失败'}</span>
               <button type="button" className="dog-retry-button" onClick={onRetryDog}>{en ? 'Retry' : '重新加载'}</button>
-            </div> : dogStatus === 'loading' ? <output className="model-preview-empty">
+            </div> : dogStatus !== 'ready' ? <div className="model-preview-empty">
               <Dog size={26} aria-hidden="true" />
-              <span>{dogProgress === 1 ? (en ? 'Preparing the model…' : '正在解析模型…') : dogProgress !== null ? (en ? `Downloading model ${Math.round(dogProgress * 100)}%` : `下载模型 ${Math.round(dogProgress * 100)}%`) : (en ? 'Loading robot dog…' : '正在加载机器狗…')}</span>
-              {dogProgress !== null && <progress max="1" value={dogProgress} aria-label={en ? 'Robot dog download progress' : '机器狗下载进度'} />}
-            </output> : dogPreviewError ? <div className="model-preview-empty">
+              {dogStatus === 'preparing' ? <span>{en ? 'Preparing the robot dog…' : '正在解析并准备机器狗…'}</span> :
+                dogStatus === 'loading' ? <>
+                  <span>{dogProgress !== null ? (en ? `Downloading robot dog ${Math.round(dogProgress * 100)}%` : `下载机器狗模型 ${Math.round(dogProgress * 100)}%`) : (en ? 'Downloading robot dog…' : '正在下载机器狗模型…')}</span>
+                  {dogProgress !== null && <progress max="1" value={dogProgress} aria-label={en ? 'Robot dog download progress' : '机器狗下载进度'} />}
+                </> : <span>{en ? 'Waiting to load the robot dog…' : '等待加载机器狗模型…'}</span>}
+              {dogStatus === 'loading' || dogStatus === 'preparing' ?
+                <button type="button" className="dog-retry-button" onClick={onCancelDog}>{en ? 'Cancel loading' : '取消加载'}</button> :
+                <button type="button" className="dog-retry-button" onClick={onRetryDog}>{en ? 'Load robot dog' : '加载机器狗模型'}</button>}
+            </div> : dogPreviewError ? <div className="model-preview-empty">
               <Dog size={26} aria-hidden="true" />
               <span>{en ? 'Preview failed to load' : '模型预览加载失败'}</span>
               <button type="button" className="dog-retry-button" onClick={() => { setTab(null); window.setTimeout(() => setTab('dog'), 0); }}>{en ? 'Retry preview' : '重试预览'}</button>

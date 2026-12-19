@@ -6,7 +6,9 @@
 
 运行时由 `lib/campus/procedural-campus.ts` 从 `public/data/buildings.json` 生成建筑、绿化和行人，道路只加载 `public/models/cupb/original-roads.glb`。该路面由 `scripts/extract_cupb_roads.py` 从原 `campus.glb` 提取；`public/data/pedestrian-routes.json` 是沿原路面、绕开建筑和中央喷泉预计算的南北校区行走路线，机器狗巡检也复用这些已连通路段。`infrastructure-map.json` 的路径仅用于道路沿线树灯布置，不绘制路面。修改行人目标地点可编辑 `scripts/prepare-pedestrian-routes.py` 的 `PAIRS`，然后运行此脚本。修改已有建筑轮廓则更新同源 GeoJSON 后运行 `python scripts/prepare-cupb-data.py`。
 
-机器狗模型位于 `public/models/cupb/robot-dog.glb`，约 13 MB。来源是用户提供的 FBX，转为 Three.js 可直接加载的 Draco 压缩 GLB；网格和材质保留。源文件没有骨骼动画，当前使用模型中四条腿的独立部件生成程序化步态。校园加载完成后自动载入机器狗；右上角机器狗面板可选择六条路线，开始、暂停、继续和结束巡检，调节速度、只为机器狗外壳选择颜色并跟随镜头。机器狗外壳带有同色自发光；全景中显示随机器狗移动的荧光定位光环，近景和第一视角自动隐藏。路线及停留秒数在 `lib/campus/cupb-config.ts` 的 `patrolRoutes` 中，必须使用 `public/data/pedestrian-routes.json` 内已连通的路段。到达每个检查点停留 10 秒，转弯时先原地转身。机器狗与行人保持约 1.45 米的中心间距；行人提前侧让，通道不足时机器狗停让并自动重试。当前没有真实传感器或自动异常识别，检查点仅表示演示中的停留位置。
+运行用机器狗模型位于 `public/models/cupb/robot-dog.glb`，是用户提供的原始模型经离线减面和 Draco 压缩后的版本，约 0.72 MB、13.4 万三角面；原始 13.26 MB、287 万面高模保存在 `assets/robot-dog-source.glb`，不进入静态发布包。运行 `npm run models:optimize-dog` 可从原始高模重新生成模型与 `public/models/cupb/robot-dog-optimization.json` 指标清单。优化会保留四组腿部源部件并改用稳定名称，渲染加载后建立命名髋、膝转轴，再把同一刚体、同一材质的网格合并，约 23 次网格绘制即可显示整只狗。
+
+源文件没有骨骼动画，当前使用四条腿的独立部件生成程序化步态，优先复用同一份命名关节逻辑。校园首帧不被机器狗加载阻塞：普通网络在首帧后约 1.2 秒再等浏览器空闲预取；省流、非 4G、设备内存不超过 2 GB 时不自动预取，首次打开机器狗面板才加载。加载任务同一时间只有一个，支持取消；面板分别显示下载和解析准备状态。右上角机器狗面板可选择六条路线，开始、暂停、继续和结束巡检，调节速度、只为机器狗外壳选择颜色并跟随镜头。机器狗外壳带有同色自发光；全景中显示随机器狗移动的荧光定位光环，近景和第一视角自动隐藏。路线及停留秒数在 `lib/campus/cupb-config.ts` 的 `patrolRoutes` 中，必须使用 `public/data/pedestrian-routes.json` 内已连通的路段。到达每个检查点停留 10 秒，转弯时先原地转身。机器狗与行人保持约 1.45 米的中心间距；行人提前侧让，通道不足时机器狗停让并自动重试。当前没有真实传感器或自动异常识别，检查点仅表示演示中的停留位置。
 
 右上角机器狗面板的“机器狗第一视角”可把相机固定到机器狗机身上方，巡检路线继续运行；拖拽画面可环顾，点击“返回全景”或按 Home 退出。此模式是巡检观察视角，机器狗行走仍由面板中的巡检路线控制。
 
