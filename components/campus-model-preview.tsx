@@ -353,7 +353,7 @@ export function CampusModelPreview({ locale, count, speed, showRoutes, dogStatus
                     <button type="button" onClick={() => { onStopPatrol(); refreshPatrol(); }} disabled={!dogPatrol.routeId}>{en ? 'Stop' : '结束'}</button>
                   </div>
                   {dogPatrol.routeId && <output className="dog-patrol-progress">
-                    <span>{({ idle: en ? 'Stopped' : '已结束', walking: en ? 'Walking' : '行走中', turning: en ? 'Turning' : '转身中', yielding: en ? 'Yielding to walkers' : '礼让行人', checking: en ? 'Inspecting' : '停留巡检中', paused: en ? 'Paused' : '已暂停', completed: en ? 'Completed' : '巡检完成', blocked: en ? 'Path blocked' : '道路受阻' } as const)[dogPatrol.status]} · {dogPatrol.checkpoint}{dogPatrol.detours ? ` · ${en ? 'Detours' : '绕行'} ${dogPatrol.detours}` : ''}</span>
+                    <span>{({ idle: en ? 'Stopped' : '已结束', walking: en ? 'Walking' : '行走中', turning: en ? 'Turning' : '转身中', yielding: en ? 'Yielding' : '礼让中', checking: en ? 'Inspecting' : '停留巡检中', paused: en ? 'Paused' : '已暂停', completed: en ? 'Completed' : '巡检完成', blocked: en ? 'Path blocked' : '道路受阻' } as const)[dogPatrol.status]} · {dogPatrol.checkpoint}{dogPatrol.detours ? ` · ${en ? 'Detours' : '绕行'} ${dogPatrol.detours}` : ''}</span>
                     <progress max={Math.max(1, dogPatrol.total)} value={dogPatrol.distance} />
                     <small>{Math.round(dogPatrol.distance)} / {Math.round(dogPatrol.total)} m</small>
                   </output>}

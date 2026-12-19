@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
-import { createRoboDogBeacon, createRoboDogPaint } from './robo-dog-appearance';
-import { createRoboDogGaitRig } from './robo-dog-gait';
-import { clonePatrolRoute, findPatrolDetour, refreshPatrolRouteLength, type PatrolRoute, type PatrolSnapshot, type PatrolStatus } from './robo-dog-patrol';
+import { createRoboDogBeacon, createRoboDogPaint } from './robo-dog-appearance.ts';
+import { createRoboDogGaitRig } from './robo-dog-gait.ts';
+import { clonePatrolRoute, findPatrolDetour, refreshPatrolRouteLength, type PatrolRoute, type PatrolSnapshot, type PatrolStatus } from './robo-dog-patrol.ts';
+import { DOG_TRAFFIC, findYieldBay, shouldYieldToDog, type TrafficDog, type YieldBay } from './robo-dog-traffic.ts';
 
 /** 巡检轨迹只在实际走过的路面盖章；InstancedMesh 避免逐点创建网格。 */
 export function createRoboDogTrail(roadGroup: THREE.Group, color: string) {
@@ -75,9 +76,11 @@ type FleetDog = {
   beacon: ReturnType<typeof createRoboDogBeacon>;
   gait: (dt: number, motion: 'idle' | 'walking' | 'turning') => void;
   materials: Set<THREE.Material>;
+  traffic: (YieldBay & { phase: 'leaving' | 'waiting' | 'returning' }) | null;
+  deadlockTime: number;
 };
 
-export function createRoboDogFleet({ baseGroup, roadGroup, routes, primary, speed, collides, nearRoad, peopleNear }: {
+export function createRoboDogFleet({ baseGroup, roadGroup, routes, primary, speed, collides, nearRoad, peopleNear, primaryActive = () => true }: {
   baseGroup: THREE.Group;
   roadGroup: THREE.Group;
   routes: Map<string, PatrolRoute>;
@@ -86,6 +89,7 @@ export function createRoboDogFleet({ baseGroup, roadGroup, routes, primary, spee
   collides: (x: number, z: number) => boolean;
   nearRoad: (x: number, z: number) => boolean;
   peopleNear: (x: number, z: number, radius: number) => boolean;
+  primaryActive?: () => boolean;
 }) {
   const dogs = new Map<number, FleetDog>();
   const colors = ['#1975c6', '#ed8a19', '#2a9c70'];
@@ -107,6 +111,81 @@ export function createRoboDogFleet({ baseGroup, roadGroup, routes, primary, spee
     total: dog.route?.length ?? 0,
     detours: dog.detours,
   });
+  const poseOf = (id: number, root: THREE.Object3D): TrafficDog => {
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(root.quaternion);
+    return { id, x: root.position.x, z: root.position.z, forwardX: forward.x, forwardZ: forward.z };
+  };
+  const dogActive = (dog: FleetDog) => Boolean(dog.route) && !['idle', 'paused', 'blocked', 'completed'].includes(dog.status);
+  const otherDogs = (dog: FleetDog) => [
+    { pose: poseOf(1, primary), active: primaryActive() },
+    ...[...dogs.values()].filter(other => other.id !== dog.id)
+      .map(other => ({ pose: poseOf(other.id, other.root), active: dogActive(other) })),
+  ];
+  const higherPriorityNear = (dog: FleetDog, point: YieldBay['anchor'], radius: number) =>
+    otherDogs(dog).some(({ pose, active }) => active && pose.id < dog.id && Math.hypot(pose.x - point[0], pose.z - point[1]) < radius);
+
+  /** 低优先级机器狗发现来车后立即靠边；找不到安全站位则计时，超时明确报告受阻。 */
+  const startTrafficManeuver = (dog: FleetDog, dt: number): boolean => {
+    const self = poseOf(dog.id, dog.root);
+    const others = otherDogs(dog);
+    const conflict = others.some(({ pose, active }) => active && shouldYieldToDog(self, pose));
+    if (!conflict) {
+      dog.deadlockTime = 0;
+      return false;
+    }
+    const bay = findYieldBay(self, others.map(other => other.pose), (x, z) => !collides(x, z) && nearRoad(x, z));
+    if (bay) {
+      dog.traffic = { ...bay, phase: 'leaving' };
+      dog.deadlockTime = 0;
+      dog.status = 'yielding';
+      return true;
+    }
+    dog.deadlockTime += dt;
+    if (dog.deadlockTime >= DOG_TRAFFIC.deadlockSeconds) {
+      dog.status = 'blocked';
+      dog.deadlockTime = 0;
+    } else dog.status = 'yielding';
+    return false;
+  };
+
+  /** 驶入站位、等待来车通过、返回原巡检中心线；其间不推进巡检里程和轨迹。 */
+  const advanceTrafficManeuver = (dog: FleetDog, dt: number): 'idle' | 'walking' | 'turning' => {
+    const maneuver = dog.traffic;
+    if (!maneuver) return 'idle';
+    if (maneuver.phase === 'waiting') {
+      dog.status = 'yielding';
+      if (higherPriorityNear(dog, maneuver.anchor, DOG_TRAFFIC.releaseDistance)) return 'idle';
+      maneuver.phase = 'returning';
+    } else if (maneuver.phase === 'returning' && higherPriorityNear(dog, maneuver.anchor, DOG_TRAFFIC.releaseDistance)) {
+      maneuver.phase = 'leaving';
+    }
+    const target = maneuver.phase === 'returning' ? maneuver.anchor : maneuver.target;
+    const dx = target[0] - dog.root.position.x, dz = target[1] - dog.root.position.z;
+    const distance = Math.hypot(dx, dz);
+    if (distance < .04) {
+      dog.root.position.set(target[0], 0, target[1]);
+      if (maneuver.phase === 'leaving') {
+        maneuver.phase = 'waiting';
+        return 'idle';
+      }
+      dog.traffic = null;
+      dog.deadlockTime = 0;
+      dog.status = 'turning';
+      return 'idle';
+    }
+    const direction = new THREE.Vector3(dx / distance, 0, dz / distance);
+    const heading = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, -1), direction);
+    const angle = dog.root.quaternion.angleTo(heading);
+    dog.status = 'yielding';
+    if (angle > .055) {
+      dog.root.quaternion.slerp(heading, Math.min(1, 1.8 * dt / angle));
+      return 'turning';
+    }
+    const step = Math.min(distance, Math.max(.6, Math.min(2, speed())) * 1.35 * dt);
+    dog.root.position.set(dog.root.position.x + direction.x * step, 0, dog.root.position.z + direction.z * step);
+    dog.root.quaternion.copy(heading);
+    return 'walking';
+  };
   return {
     setTemplate(visual: THREE.Object3D) { template = visual; },
     positions() { return [...dogs.values()].map(dog => dog.root.position); },
@@ -142,7 +221,7 @@ export function createRoboDogFleet({ baseGroup, roadGroup, routes, primary, spee
       baseGroup.add(root);
       const beacon = createRoboDogBeacon(root, color);
       const trail = createRoboDogTrail(roadGroup, color);
-      dogs.set(id, { id, root, route: null, status: 'idle', leg: 0, point: 1, distance: 0, stopTime: 0, detours: 0, trail, beacon, gait: createRoboDogGaitRig(visual).update, materials });
+      dogs.set(id, { id, root, route: null, status: 'idle', leg: 0, point: 1, distance: 0, stopTime: 0, detours: 0, trail, beacon, gait: createRoboDogGaitRig(visual).update, materials, traffic: null, deadlockTime: 0 });
       return id;
     },
     remove(id: number) {
@@ -163,16 +242,25 @@ export function createRoboDogFleet({ baseGroup, roadGroup, routes, primary, spee
       refreshPatrolRouteLength(dog.route);
       dog.distance = 0;
       dog.stopTime = 0; dog.detours = 0; dog.status = 'turning';
+      dog.traffic = null; dog.deadlockTime = 0;
       dog.root.position.set(first[index][0], 0, first[index][1]);
       dog.trail.reset(dog.root.position.x, dog.root.position.z);
       return true;
     },
-    stop(id: number) { const dog = dogs.get(id); if (dog) { dog.route = null; dog.status = 'idle'; } },
+    stop(id: number) {
+      const dog = dogs.get(id);
+      if (dog) { dog.route = null; dog.status = 'idle'; dog.traffic = null; dog.deadlockTime = 0; }
+    },
     states() { return [...dogs.values()].map(dog => ({ id: dog.id, ...snapshot(dog) })); },
     update(dt: number, camera: THREE.Camera, time: number) {
       for (const dog of dogs.values()) {
-        const route = dog.route;
-        if (route && !['idle', 'paused', 'blocked', 'completed'].includes(dog.status)) {
+        let motion: 'idle' | 'walking' | 'turning' = 'idle';
+        if (dog.traffic) motion = advanceTrafficManeuver(dog, dt);
+        else if (dog.route && (dog.status === 'walking' || dog.status === 'yielding') &&
+          startTrafficManeuver(dog, dt)) {
+          motion = advanceTrafficManeuver(dog, dt);
+        } else if (dog.route && !['idle', 'paused', 'blocked', 'completed'].includes(dog.status)) {
+          const route = dog.route;
           if (dog.status === 'checking') {
             dog.stopTime = Math.max(0, dog.stopTime - dt);
             if (!dog.stopTime) {
@@ -215,13 +303,15 @@ export function createRoboDogFleet({ baseGroup, roadGroup, routes, primary, spee
                   dog.trail.mark(nx, nz);
                   dog.distance = Math.min(route.length, dog.distance + step);
                   dog.status = 'walking';
+                  dog.deadlockTime = 0;
                   if (distance - step < .08) dog.point++;
                 }
               }
             }
           }
+          motion = dog.status === 'walking' ? 'walking' : dog.status === 'turning' ? 'turning' : 'idle';
         }
-        dog.gait(dt, dog.status === 'walking' ? 'walking' : dog.status === 'turning' ? 'turning' : 'idle');
+        dog.gait(dt, motion);
         dog.beacon.update(camera, time, false);
       }
     },

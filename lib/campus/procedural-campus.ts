@@ -298,6 +298,13 @@ export function createProceduralCampus(buildings: Building[], landmarks: Landmar
     if (/府学路|中石路|环路|主/.test(route.name))
       for (let d = 15; d < length; d += 38) treePositions.push(a.clone().lerp(b, d / length));
   }
+  // 巡检与行人路径由原路面计算，绕行和错车位的“仍靠近道路”必须以这些路段为准。
+  const patrolRoadSegments: [number, number, number, number][] = [];
+  for (const route of pedestrianRoutes.routes) for (let i = 1; i < route.points.length; i++) {
+    const a = route.points[i - 1], b = route.points[i];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= .5)
+      patrolRoadSegments.push([a[0], -a[1], b[0], -b[1]]);
+  }
   const site = createSiteElements(buildings);
   baseGroup.add(site.fountainGroup, site.wallGroup, site.gateGroup);
   const collides = (x: number, z: number, pad = 3) => buildings.some((b) => b.insideCampus && x > b.bounds[0] - pad && x < b.bounds[2] + pad && -z > b.bounds[1] - pad && -z < b.bounds[3] + pad);
@@ -324,11 +331,18 @@ export function createProceduralCampus(buildings: Building[], landmarks: Landmar
       return !holes.some(hole => insideRing(x, north, hole) && !nearRing(x, north, hole, radius));
     });
   });
-  const nearRoad = (x: number, z: number) => walkSegments.some(([a, b]) => {
-    const dx = b.x - a.x, dz = b.z - a.z;
-    const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / Math.max(1, dx * dx + dz * dz)));
-    return Math.hypot(x - a.x - t * dx, z - a.z - t * dz) < 5;
-  });
+  const nearRoad = (x: number, z: number) => {
+    if (walkSegments.some(([a, b]) => {
+      const dx = b.x - a.x, dz = b.z - a.z;
+      const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / Math.max(1, dx * dx + dz * dz)));
+      return Math.hypot(x - a.x - t * dx, z - a.z - t * dz) < 5;
+    })) return true;
+    return patrolRoadSegments.some(([ax, az, bx, bz]) => {
+      const dx = bx - ax, dz = bz - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / Math.max(1, dx * dx + dz * dz)));
+      return Math.hypot(x - ax - t * dx, z - az - t * dz) < 5;
+    });
+  };
   // 楼前绿地沿原建筑轮廓留空，避让楼体和已有道路，不另造建筑占地。
   for (const building of buildings) {
     if (!building.insideCampus || building.height < 2) continue;
@@ -473,9 +487,9 @@ export function createProceduralCampus(buildings: Building[], landmarks: Landmar
     return closest < radius;
   };
   const fleet = createRoboDogFleet({ baseGroup, roadGroup, routes: patrolRoutes, primary: roboDog,
-    speed: () => roboDogState.speed, collides: collidesPatrol, nearRoad, peopleNear });
-  const separateWalker = (walker: Walker, index: number, preferred: { x: number; z: number; heading: number }) => {
-    const robots = robotLoaded ? [roboDog.position, ...fleet.positions()] : [];
+    speed: () => roboDogState.speed, collides: collidesPatrol, nearRoad, peopleNear,
+    primaryActive: () => Boolean(activePatrol) && !['idle', 'completed', 'blocked'].includes(patrolStatus) });
+  const separateWalker = (walker: Walker, index: number, preferred: { x: number; z: number; heading: number }, robots: THREE.Vector3[]) => {
     const nearest = robots.reduce<THREE.Vector3 | null>((best, dog) =>
       Math.hypot(preferred.x - dog.x, preferred.z - dog.z) < Math.hypot(preferred.x - (best?.x ?? Infinity), preferred.z - (best?.z ?? Infinity)) ? dog : best, null);
     if (!nearest || Math.hypot(preferred.x - nearest.x, preferred.z - nearest.z) >= personGap) return preferred;
@@ -764,15 +778,18 @@ export function createProceduralCampus(buildings: Building[], landmarks: Landmar
       LAMP.emissiveIntensity = nightStrength * 3;
       LIT_GLASS.emissiveIntensity = nightStrength * .55;
       LIT_BLUE_GLASS.emissiveIntensity = nightStrength * .45;
+      const robotPositions = robotLoaded ? [roboDog.position, ...fleet.positions()] : [];
       for (let i = 0; i < pedestrianCount; i++) {
         const w = walkers[i];
-        const dogDistance = robotLoaded ? Math.hypot(w.x - roboDog.position.x, w.z - roboDog.position.z) : Infinity;
+        let dogDistance = Infinity;
+        for (const robot of robotPositions)
+          dogDistance = Math.min(dogDistance, Math.hypot(w.x - robot.x, w.z - robot.z));
         const baseLane = w.lane + w.direction * .45;
         const side = baseLane >= 0 ? 1 : -1;
         const targetAvoidance = dogDistance < 4.5 ? side * Math.max(0, 2.4 - Math.abs(baseLane)) : 0;
         const oldAvoidance = w.avoidance;
         w.avoidance += Math.max(-dt * 2.8, Math.min(dt * 2.8, targetAvoidance - w.avoidance));
-        const avoidingDog = robotLoaded && (dogDistance < 5 || Math.abs(w.avoidance) > .01);
+        const avoidingDog = robotPositions.length > 0 && (dogDistance < 5 || Math.abs(w.avoidance) > .01);
         if (avoidingDog) {
           const offsetPosition = sampleRoute(w);
           if (collidesPatrol(offsetPosition.x, offsetPosition.z)) w.avoidance = oldAvoidance;
@@ -796,7 +813,7 @@ export function createProceduralCampus(buildings: Building[], landmarks: Landmar
           p = sampleRoute(w);
           moving = false;
         }
-        p = separateWalker(w, i, p);
+        p = separateWalker(w, i, p, robotPositions);
         // 同路相向与结伴行走时保留间距，避免人形叠在一起。
         const crowded = (moving || Math.abs(w.avoidance - oldAvoidance) > .01) && walkers.some((other, j) => j !== i && j < pedestrianCount && other.route === w.route && Math.hypot(p.x - other.x, p.z - other.z) < .8);
         if (crowded) { w.distance = previous; moving = false; }
